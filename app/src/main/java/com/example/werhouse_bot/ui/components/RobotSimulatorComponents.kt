@@ -1,6 +1,7 @@
 package com.example.werhouse_bot.ui.components
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -15,6 +16,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -30,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.activity.ComponentActivity
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
@@ -39,6 +42,98 @@ import com.example.werhouse_bot.model.*
 import com.example.werhouse_bot.util.FormatUtils
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
+
+@Composable
+fun DestinationReachedCard(
+    isScanning: Boolean,
+    destinationReached: Boolean,
+    isCountingDown: Boolean,
+    countdownSeconds: Int,
+    onDestinationReached: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp)
+        ) {
+            Text(
+                text = "Destination Control",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            
+            Spacer(modifier = Modifier.height(12.dp))
+            
+            if (isScanning && !destinationReached) {
+                Button(
+                    onClick = onDestinationReached,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF4CAF50)
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.LocationOn,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Reached Destination",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            } else if (isCountingDown) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Starting OCR in...",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "$countdownSeconds",
+                        style = MaterialTheme.typography.headlineLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFFF9800),
+                        fontSize = 48.sp
+                    )
+                }
+            } else if (destinationReached && !isCountingDown) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = null,
+                        tint = Color.Green,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Destination reached - OCR in progress",
+                        color = Color.Green,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                }
+            } else {
+                Text(
+                    text = "Waiting for task to start...",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+        }
+    }
+}
 
 @Composable
 fun NetworkStatusCard(
@@ -155,6 +250,118 @@ fun NetworkStatusCard(
 }
 
 @Composable
+fun CapturedImagePreviewCard(
+    capturedImage: android.graphics.Bitmap?,
+    lastRawText: String?,
+    lastFilteredText: String?,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp)
+        ) {
+            Text(
+                text = "Captured Image Preview",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            
+            Spacer(modifier = Modifier.height(12.dp))
+            
+            if (capturedImage != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(150.dp)
+                        .background(Color.Black, RoundedCornerShape(8.dp))
+                ) {
+                    Image(
+                        bitmap = capturedImage.asImageBitmap(),
+                        contentDescription = "Captured image for OCR",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                
+                Spacer(modifier = Modifier.height(8.dp))
+                
+                // OCR Results
+                if (lastRawText != null) {
+                    Text(
+                        text = "Raw Text:",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = lastRawText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Color.Gray.copy(alpha = 0.1f),
+                                RoundedCornerShape(4.dp)
+                            )
+                            .padding(8.dp)
+                    )
+                }
+                
+                if (lastFilteredText != null) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Filtered Package:",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.Green
+                    )
+                    Text(
+                        text = lastFilteredText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.Green,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Color.Green.copy(alpha = 0.1f),
+                                RoundedCornerShape(4.dp)
+                            )
+                            .padding(8.dp)
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(150.dp)
+                        .background(Color.Gray, RoundedCornerShape(8.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(48.dp)
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "No image captured yet",
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun CurrentTaskCard(
     currentTask: RobotTaskRequest?,
     taskStatus: RobotStatusResponse?,
@@ -205,6 +412,7 @@ fun LiveCameraFeedCard(
     hasCameraPermission: Boolean,
     onCameraControl: () -> Unit,
     onFrame: (android.graphics.Bitmap) -> Unit,
+    ocrState: com.example.werhouse_bot.viewmodel.OcrUiState = com.example.werhouse_bot.viewmodel.OcrUiState(),
     modifier: Modifier = Modifier
 ) {
     Card(
@@ -324,6 +532,47 @@ fun LiveCameraFeedCard(
                             factory = { previewView },
                             modifier = Modifier.fillMaxSize()
                         )
+
+                        // Draw bounding boxes overlay
+                        if (ocrState.boxes.isNotEmpty()) {
+                            val density = LocalDensity.current
+                            Canvas(
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                val scaleX = size.width / ocrState.sourceImageWidth.toFloat()
+                                val scaleY = size.height / ocrState.sourceImageHeight.toFloat()
+                                
+                                ocrState.boxes.forEach { box ->
+                                    val rect = Rect(
+                                        left = box.rectLeft * scaleX,
+                                        top = box.rectTop * scaleY,
+                                        right = box.rectRight * scaleX,
+                                        bottom = box.rectBottom * scaleY
+                                    )
+                                    
+                                    // Draw bounding box
+                                    drawRect(
+                                        color = Color.Red,
+                                        topLeft = rect.topLeft,
+                                        size = rect.size,
+                                        style = Stroke(width = with(density) { 2.dp.toPx() })
+                                    )
+                                    
+                                    // Draw text label
+                                    val paint = android.graphics.Paint().apply {
+                                        color = android.graphics.Color.RED
+                                        textSize = 32f
+                                        setShadowLayer(4f, 2f, 2f, android.graphics.Color.BLACK)
+                                    }
+                                    drawContext.canvas.nativeCanvas.drawText(
+                                        box.text,
+                                        rect.left,
+                                        rect.top - with(density) { 8.dp.toPx() },
+                                        paint
+                                    )
+                                }
+                            }
+                        }
 
                         Box(
                             modifier = Modifier
@@ -474,6 +723,7 @@ fun EmergencyControlsCard(
     }
 }
 
+@Suppress("UnsafeOptInUsageError")
 private fun imageProxyToBitmap(imageProxy: ImageProxy): android.graphics.Bitmap? {
     val image = imageProxy.image ?: return null
     if (image.format != android.graphics.ImageFormat.YUV_420_888) return null

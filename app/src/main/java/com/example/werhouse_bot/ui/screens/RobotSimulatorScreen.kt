@@ -30,6 +30,7 @@ fun RobotSimulatorScreen(
     val uiState by viewModel.uiState.collectAsState()
     val cameraState by viewModel.cameraState.collectAsState()
     val networkState by viewModel.networkState.collectAsState()
+    val ocrState by viewModel.ocrState.collectAsState()
 
     val cameraPermissionState = rememberPermissionState(permission = Manifest.permission.CAMERA)
 
@@ -84,6 +85,15 @@ fun RobotSimulatorScreen(
             taskStatus = uiState.currentStatus
         )
         
+        // Destination Reached Control
+        DestinationReachedCard(
+            isScanning = ocrState.isScanning,
+            destinationReached = ocrState.destinationReached,
+            isCountingDown = ocrState.isCountingDown,
+            countdownSeconds = ocrState.countdownSeconds,
+            onDestinationReached = { viewModel.onDestinationReached() }
+        )
+        
         // Robot Status Card
         RobotStatusCard(
             status = uiState.currentStatus
@@ -94,7 +104,15 @@ fun RobotSimulatorScreen(
             cameraState = cameraState,
             hasCameraPermission = cameraPermissionState.status.isGranted,
             onCameraControl = { /* Camera controls handled by web interface */ },
-            onFrame = { bmp -> viewModel.onRealCameraFrame(bmp) }
+            onFrame = { bmp -> viewModel.onRealCameraFrame(bmp) },
+            ocrState = ocrState
+        )
+        
+        // Captured Image Preview
+        CapturedImagePreviewCard(
+            capturedImage = ocrState.capturedImage,
+            lastRawText = ocrState.lastRawText,
+            lastFilteredText = ocrState.lastFilteredText
         )
         
         // Operation Results

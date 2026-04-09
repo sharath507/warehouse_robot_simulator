@@ -8,15 +8,21 @@ import android.graphics.Bitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import android.os.SystemClock
+import android.os.BatteryManager
 import com.example.werhouse_bot.model.*
 import com.example.werhouse_bot.network.MockRobotNetworkService
 import com.example.werhouse_bot.network.RobotRepository
 import com.example.werhouse_bot.network.RobotRepositoryImpl
 import com.example.werhouse_bot.network.WebServerManager
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.tasks.await
 import java.net.InetAddress
 import java.net.NetworkInterface
 
@@ -42,6 +48,9 @@ class RobotSimulatorViewModel(
     
     private val _cameraState = MutableStateFlow(CameraState())
     val cameraState: StateFlow<CameraState> = _cameraState.asStateFlow()
+
+    private val _ocrState = MutableStateFlow(OcrUiState())
+    val ocrState: StateFlow<OcrUiState> = _ocrState.asStateFlow()
     
     private val _networkState = MutableStateFlow(NetworkState())
     val networkState: StateFlow<NetworkState> = _networkState.asStateFlow()
@@ -51,6 +60,7 @@ class RobotSimulatorViewModel(
         observeRobotStatus()
         observeOperationResults()
         observeNetworkClients()
+        startBatteryPolling()
     }
 
     fun onRealCameraFrame(bitmap: Bitmap) {
@@ -64,6 +74,114 @@ class RobotSimulatorViewModel(
             frameCount = _cameraState.value.frameCount + 1,
             errorMessage = null
         )
+
+        if (_ocrState.value.isScanning && _ocrState.value.destinationReached) {
+            maybeRunOcr(bitmap)
+        }
+    }
+
+    private var ocrRunning = false
+    private val textRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+
+    private fun maybeRunOcr(bitmap: Bitmap) {
+        if (ocrRunning) return
+        ocrRunning = true
+
+        viewModelScope.launch {
+            try {
+                val image = InputImage.fromBitmap(bitmap, 0)
+                val result = textRecognizer.process(image).await()
+
+                val boxes = result.textBlocks.flatMap { block ->
+                    block.lines.mapNotNull { line ->
+                        val rect = line.boundingBox ?: return@mapNotNull null
+                        DetectedBox(
+                            rectLeft = rect.left,
+                            rectTop = rect.top,
+                            rectRight = rect.right,
+                            rectBottom = rect.bottom,
+                            text = line.text
+                        )
+                    }
+                }
+
+                val rawText = result.text
+                val target = _ocrState.value.targetPackage
+                if (target != null) {
+                    val filtered = filterPackageText(rawText, target)
+                    _ocrState.value = _ocrState.value.copy(
+                        lastRawText = rawText,
+                        lastFilteredText = filtered,
+                        boxes = boxes,
+                        sourceImageWidth = bitmap.width,
+                        sourceImageHeight = bitmap.height
+                    )
+                    
+                    if (_ocrState.value.isScanning && filtered != null) {
+                        completeOcrScanSuccess(target, filtered, bitmap)
+                    }
+                }
+            } catch (_: Exception) {
+                // Keep scanning; ignore per-frame OCR failures
+            } finally {
+                ocrRunning = false
+            }
+        }
+    }
+
+    private fun filterPackageText(text: String, targetPackage: String): String? {
+        val normalized = text.uppercase()
+        val cleaned = normalized.replace(Regex("[^A-Z0-9-]"), "")
+        
+        // Check if target package exists as substring in the cleaned text
+        val targetUpper = targetPackage.uppercase()
+        return if (cleaned.contains(targetUpper)) {
+            targetUpper
+        } else {
+            null
+        }
+    }
+
+    private fun completeOcrScanSuccess(target: String, detected: String, captured: Bitmap) {
+        _ocrState.value = _ocrState.value.copy(
+            isScanning = false,
+            targetPackage = null,
+            capturedImage = captured
+        )
+
+        val verification = PackageVerificationResult(
+            requestedPackageNumber = target,
+            detectedPackageNumber = detected,
+            matchStatus = if (detected == target) PackageMatchStatus.MATCH else PackageMatchStatus.NO_MATCH,
+            damageStatus = DamageStatus.UNDETECTED
+        )
+
+        val op = OperationResult(
+            success = verification.matchStatus == PackageMatchStatus.MATCH,
+            finalStatusFlag = if (verification.matchStatus == PackageMatchStatus.MATCH) 1 else 0,
+            packageVerification = verification,
+            finalLocation = _uiState.value.currentStatus?.currentLocation ?: "UNKNOWN",
+            errorMessage = if (verification.matchStatus == PackageMatchStatus.MATCH) null else "Package number mismatch"
+        )
+
+        _uiState.value = _uiState.value.copy(
+            lastOperationResult = op,
+            taskSubmitted = false
+        )
+    }
+
+    private fun startScanUntilFound(targetPackage: String, timeoutMs: Long = 10_000L) {
+        _ocrState.value = _ocrState.value.copy(
+            isScanning = true,
+            targetPackage = targetPackage,
+            capturedImage = null,
+            lastRawText = null,
+            lastFilteredText = null,
+            boxes = emptyList(),
+            destinationReached = false
+        )
+        
+        // Don't start OCR until destination is reached
     }
     
     private fun startWebServer() {
@@ -86,17 +204,14 @@ class RobotSimulatorViewModel(
                 )
                 println("📦 Starting task execution...")
                 
-                // Execute the task
-                val result = repository.sendTask(task)
-                println("📦 Task execution result: success=${result.success}, error=${result.errorMessage}")
-                
                 _uiState.value = _uiState.value.copy(
-                    currentTask = task, // Set the current task after successful execution
+                    currentTask = task,
                     isLoading = false,
-                    taskSubmitted = result.success,
-                    errorMessage = result.errorMessage
+                    taskSubmitted = true,
+                    errorMessage = null
                 )
-                println("📦 UI state updated with task")
+
+                startScanUntilFound(task.packageNumber)
             } catch (e: Exception) {
                 println("📦 Error handling task: ${e.message}")
                 e.printStackTrace()
@@ -106,6 +221,30 @@ class RobotSimulatorViewModel(
                 )
             }
         }
+    }
+
+    private fun startBatteryPolling() {
+        viewModelScope.launch {
+            while (true) {
+                try {
+                    val percent = getBatteryPercent()
+                    val current = _uiState.value.currentStatus
+                    if (current != null) {
+                        _uiState.value = _uiState.value.copy(
+                            currentStatus = current.copy(batteryLevel = percent)
+                        )
+                    }
+                } catch (_: Exception) {
+                }
+                delay(5000)
+            }
+        }
+    }
+
+    private fun getBatteryPercent(): Int {
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        return if (pct in 0..100) pct else 0
     }
     
     private fun handleExternalCommand(command: RobotCommand) {
@@ -199,6 +338,38 @@ class RobotSimulatorViewModel(
     fun clearError() {
         _uiState.value = _uiState.value.copy(errorMessage = null)
         _cameraState.value = _cameraState.value.copy(errorMessage = null)
+    }
+    
+    fun onDestinationReached() {
+        if (!_ocrState.value.isScanning) return
+        
+        _ocrState.value = _ocrState.value.copy(
+            destinationReached = true,
+            isCountingDown = true,
+            countdownSeconds = 3
+        )
+        
+        startCountdown()
+    }
+    
+    private fun startCountdown() {
+        viewModelScope.launch {
+            for (i in 3 downTo 1) {
+                _ocrState.value = _ocrState.value.copy(countdownSeconds = i)
+                delay(1000)
+            }
+            
+            _ocrState.value = _ocrState.value.copy(
+                isCountingDown = false,
+                countdownSeconds = 0
+            )
+            
+            // Use the last captured frame for OCR
+            val lastFrame = _cameraState.value.currentFrame
+            if (lastFrame != null) {
+                maybeRunOcr(lastFrame)
+            }
+        }
     }
     
     private fun observeRobotStatus() {
@@ -304,4 +475,26 @@ data class CameraState(
     val frameCount: Int = 0,
     val currentFrame: Bitmap? = null,
     val errorMessage: String? = null
+)
+
+data class DetectedBox(
+    val rectLeft: Int,
+    val rectTop: Int,
+    val rectRight: Int,
+    val rectBottom: Int,
+    val text: String
+)
+
+data class OcrUiState(
+    val isScanning: Boolean = false,
+    val targetPackage: String? = null,
+    val capturedImage: Bitmap? = null,
+    val lastRawText: String? = null,
+    val lastFilteredText: String? = null,
+    val boxes: List<DetectedBox> = emptyList(),
+    val sourceImageWidth: Int = 0,
+    val sourceImageHeight: Int = 0,
+    val destinationReached: Boolean = false,
+    val countdownSeconds: Int = 0,
+    val isCountingDown: Boolean = false
 )
